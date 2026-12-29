@@ -2,7 +2,9 @@
 for live edits during the demo. Served on http://127.0.0.1:8765 by sip.app --panel."""
 import json
 import threading
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 PAGE = (__import__("pathlib").Path(__file__).with_name("panel.html")).read_text(encoding="utf-8")
 
@@ -28,7 +30,20 @@ class Panel:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _refused(self) -> bool:
+                """Other websites open in the same browser must not read the cameras or command the robot."""
+                host = self.headers.get("Host", "").lower()
+                origin = self.headers.get("Origin")
+                ok = not panel.local or urlsplit("//" + host).hostname in ("127.0.0.1", "localhost")
+                if origin is not None:
+                    ok = ok and urlsplit(origin).netloc.lower() in (host, self.headers.get("X-Forwarded-Host", host).lower())
+                if not ok:
+                    self._send(403, b"refused: open the panel from its own address", "text/plain")
+                return not ok
+
             def do_GET(self):
+                if self._refused():
+                    return None
                 if self.path == "/" or self.path.startswith("/?"):
                     return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
                 if self.path.startswith("/frame/"):
@@ -47,6 +62,8 @@ class Panel:
                 self._send(404, b"not found", "text/plain")
 
             def do_POST(self):
+                if self._refused():
+                    return None
                 if self.path == "/audio" and panel.on_audio is not None:
                     n = int(self.headers.get("Content-Length", "0") or 0)
                     if n > 5_000_000:
@@ -60,9 +77,10 @@ class Panel:
                     return self._send(204, b"", "text/plain")
                 self._send(404, b"not found", "text/plain")
 
-        import os
-        self.server = ThreadingHTTPServer((os.environ.get("SIP_PANEL_HOST", "127.0.0.1"), port), H)
-        self.url = f"http://127.0.0.1:{port}/"
+        bind = os.environ.get("SIP_PANEL_HOST", "127.0.0.1")
+        self.local = bind in ("127.0.0.1", "localhost")   # on this computer only, so the address is known
+        self.server = ThreadingHTTPServer((bind, port), H)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def set_frame(self, name: str, jpg: bytes) -> None:
