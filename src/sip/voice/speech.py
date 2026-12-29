@@ -37,19 +37,31 @@ def _eleven(text: str) -> bool:
         return False
 
 
-def _offline(text: str) -> bool:
-    """Windows SAPI voice, no network."""
+# The words come from people and language models, so they are never part of the script: PowerShell also
+# ends a string at curly quotes, and escaping is easy to get wrong. The script reads them as data instead.
+_SAPI = ("$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; "
+         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+         "if ($env:SIP_TTS_PATH) { $s.SetOutputToWaveFile($env:SIP_TTS_PATH) } else { $s.Rate = -1 }; "
+         "$s.Speak($env:SIP_TTS_TEXT); $s.Dispose()")
+
+
+def _sapi(text: str, path: str = "") -> bool:
+    """Windows SAPI voice, no network: speak aloud, or into a WAV file when a path is given."""
     if os.name != "nt":
         return False
-    safe = text.replace("'", "''")
     try:
-        subprocess.run(["powershell", "-NoProfile", "-Command",
-                        "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                        f"$s.Rate = -1; $s.Speak('{safe}')"], timeout=30, capture_output=True)
-        last_engine["name"] = "offline"
-        return True
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", _SAPI], timeout=30, capture_output=True,
+                           env={**os.environ, "SIP_TTS_TEXT": text.replace("\0", " "), "SIP_TTS_PATH": path})
+        return r.returncode == 0
     except Exception:
         return False
+
+
+def _offline(text: str) -> bool:
+    if not _sapi(text):
+        return False
+    last_engine["name"] = "offline"
+    return True
 
 
 def _worker() -> None:
@@ -113,12 +125,7 @@ def synth_wav(text: str, path: str) -> bool:
         except Exception:
             pass
     if os.name == "nt":
-        safe = text.replace("'", "''")
-        p = path.replace("'", "''")
-        r = subprocess.run(["powershell", "-NoProfile", "-Command",
-                            "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                            f"$s.SetOutputToWaveFile('{p}'); $s.Speak('{safe}'); $s.Dispose()"], capture_output=True, timeout=30)
-        return r.returncode == 0 and os.path.exists(path)
+        return _sapi(text, path) and os.path.exists(path)
     import shutil
     if shutil.which("espeak-ng"):                      # Linux offline voice (cloud demo machine)
         r = subprocess.run(["espeak-ng", "-v", "en-gb", "-s", "150", "-w", path, text], capture_output=True, timeout=30)
